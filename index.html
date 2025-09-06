@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>Endless Run</title>
+<style>
+  :root{
+    --bg:#0b1020;
+    --fg:#e7ecf3;
+    --accent:#74ffd6;
+    --danger:#ff6289;
+    --panel:rgba(255,255,255,0.06);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background: radial-gradient(1200px 800px at 70% -10%, #17223f 0%, #0b1020 60%, #070b16 100%);
+    color:var(--fg);
+    font-family: ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+    overflow:hidden;
+  }
+  #hud{
+    position:fixed; inset:16px auto auto 16px; z-index:10;
+    display:flex; gap:12px; align-items:center; flex-wrap:wrap;
+  }
+  .chip{
+    background:var(--panel); border:1px solid rgba(255,255,255,.12);
+    padding:.5rem .75rem; border-radius:999px;
+    backdrop-filter: blur(6px);
+    font-weight:600; letter-spacing:.2px;
+  }
+  .dot{width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:8px}
+  .ok{background:var(--accent)} .bad{background:var(--danger)}
+  #area{position:fixed; inset:0; cursor:none;}
+  #overlay{
+    position:fixed; inset:0; display:grid; place-items:center; z-index:20;
+    background: linear-gradient(180deg, rgba(7,11,22,.65), rgba(7,11,22,.85));
+    opacity:0; pointer-events:none; transition:opacity .25s ease;
+  }
+  #overlay.show{opacity:1; pointer-events:auto}
+  .card{
+    background:rgba(17,24,39,.6);
+    border:1px solid rgba(255,255,255,.1);
+    border-radius:20px; padding:24px; max-width:520px; width:min(92vw,520px);
+    box-shadow: 0 10px 40px rgba(0,0,0,.45);
+    text-align:center;
+  }
+  h1{margin:.2rem 0 0; font-size:28px}
+  p{opacity:.9}
+  .btn{
+    display:inline-flex; align-items:center; justify-content:center;
+    padding:.8rem 1.1rem; border-radius:14px; border:1px solid rgba(255,255,255,.15);
+    background:linear-gradient(180deg,rgba(116,255,214,.22),rgba(116,255,214,.12));
+    color:#061016; font-weight:800; letter-spacing:.3px; text-transform:uppercase;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.25), 0 6px 22px rgba(116,255,214,.2);
+    cursor:pointer; transition: transform .06s ease;
+  }
+  .btn:active{ transform: translateY(1px) }
+  .fine{font-size:12px; opacity:.8; margin-top:10px}
+  @media (pointer:coarse){ #area{cursor:default} }
+</style>
+</head>
+<body>
+  <div id="hud">
+    <div class="chip"><span class="dot ok"></span><span id="score">Điểm: 0</span></div>
+    <div class="chip"><span class="dot"></span><span id="time">Sống: 0.0s</span></div>
+    <div class="chip"><span class="dot"></span><span id="hi">Kỷ lục: 0</span></div>
+    <div class="chip">⏱️ +👾 mỗi 5s</div>
+    <div class="chip">⚡ Skill (E): <span id="skillStatus">Đang hồi</span></div>
+  </div>
+<canvas id="area"></canvas>
+
+  <div id="overlay" class="show">
+    <div class="card">
+      <div style="font-size:48px">🖱️🏃‍♂️</div>
+      <h1>Endless Run</h1>
+      <p>Di chuyển chuột/ngón tay để né. Đụng là thua!<br>
+         +50 điểm mỗi 10s sống. <br>
+         Mỗi 5s có thêm quái.<br>
+         <b>Kỹ năng (E):</b> tạo 9 quả cầu bảo vệ (hồi chiêu 30s).</p>
+      <button id="startBtn" class="btn">Bắt đầu</button>
+      <div class="fine">Mẹo: dùng skill để phá quái gần.</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const cvs = document.getElementById('area');
+  const ctx = cvs.getContext('2d');
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+  const scoreEl = document.getElementById('score');
+  const timeEl  = document.getElementById('time');
+  const hiEl    = document.getElementById('hi');
+  const skillEl = document.getElementById('skillStatus');
+
+  let W = 0, H = 0;
+  function resize(){ W=cvs.width=innerWidth; H=cvs.height=innerHeight; }
+  window.addEventListener('resize',resize); resize();
+
+  const EMOJIS = ["👾","😈","🧟","👻","🤖","🐍"];
+  const enemies=[]; 
+  const player={x:W/2,y:H/2,r:12};
+  let running=false, lastTime=0,elapsed=0,score=0;
+  let lastAwardAt=0,lastSpawnAt=0;
+  let hiScore=+localStorage.getItem('mouse_dodge_hi')||0;
+  hiEl.textContent=`Kỷ lục: ${hiScore}`;
+
+  // Config
+  const SPAWN_EVERY=5000, AWARD_EVERY=10000;
+  const BASE_SPEED=1.2,SPEED_GROW=0.00008,enemySize=28;
+
+  // Skill
+  const SKILL_CD=30000; // 30s
+  let skillReady=false,lastSkillAt=-SKILL_CD;
+  let orbs=[];
+
+  // Pointer
+  let hasPointer=false;
+  function setPlayer(e){let x,y;if(e.touches){x=e.touches[0].clientX;y=e.touches[0].clientY;}else{x=e.clientX;y=e.clientY;}
+    player.x=x;player.y=y;hasPointer=true;}
+  addEventListener('mousemove',setPlayer); addEventListener('touchmove',setPlayer);
+  addEventListener('touchstart',setPlayer);
+
+  function spawnEnemy(){
+    let tries=0;
+    while(tries<20){ // tránh chồng lên
+      tries++;
+      const edge=Math.floor(Math.random()*4);let x,y;
+      if(edge===0){x=Math.random()*W;y=-40}
+      if(edge===1){x=W+40;y=Math.random()*H}
+      if(edge===2){x=Math.random()*W;y=H+40}
+      if(edge===3){x=-40;y=Math.random()*H}
+      let ok=true;
+      for(let e of enemies){
+        if(Math.hypot(x-e.x,y-e.y)<40){ok=false;break;}
+      }
+      if(ok){enemies.push({x,y,emoji:EMOJIS[Math.random()*EMOJIS.length|0],r:16});break;}
+    }
+  }
+
+  function resetGame(){enemies.length=0;orbs.length=0;elapsed=score=0;lastAwardAt=lastSpawnAt=0;
+    player.x=W/2;player.y=H/2;hasPointer=false;lastSkillAt=-SKILL_CD;skillReady=false;}
+
+  function start(){resetGame();running=true;overlay.classList.remove('show');lastTime=performance.now();requestAnimationFrame(loop);}
+  function gameOver(){running=false;if(score>hiScore){hiScore=score;localStorage.setItem('mouse_dodge_hi',hiScore);}
+    hiEl.textContent=`Kỷ lục: ${hiScore}`;startBtn.textContent='Chơi lại';overlay.classList.add('show');}
+
+  function drawPlayer(){ctx.beginPath();ctx.arc(player.x,player.y,player.r,0,Math.PI*2);
+    ctx.fillStyle='rgba(116,255,214,0.95)';ctx.shadowColor='rgba(116,255,214,0.6)';ctx.shadowBlur=14;ctx.fill();
+    ctx.shadowBlur=0;ctx.beginPath();ctx.arc(player.x,player.y,3,0,Math.PI*2);ctx.fillStyle='#061016';ctx.fill();}
+
+  function drawEnemy(e){ctx.font=`${enemySize}px system-ui, Apple Color Emoji, Segoe UI Emoji`;
+    ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(e.emoji,e.x,e.y);}
+
+  function activateSkill(){
+    if(!skillReady)return;
+    skillReady=false; lastSkillAt=elapsed;
+    const orbCount=9, radius=60;
+    orbs=[];
+    for(let i=0;i<orbCount;i++){
+      orbs.push({angle:(i/orbCount)*Math.PI*2,radius,life:true});
+    }
+  }
+
+  function drawOrbs(dt){
+    const speed=0.002*dt; 
+    for(let i=orbs.length-1;i>=0;i--){
+      let o=orbs[i];
+      o.angle+=speed;
+      const ox=player.x+Math.cos(o.angle)*o.radius;
+      const oy=player.y+Math.sin(o.angle)*o.radius;
+      ctx.beginPath();ctx.arc(ox,oy,8,0,Math.PI*2);
+      ctx.fillStyle="rgba(116,255,214,0.9)";ctx.fill();
+
+      // check va chạm với quái
+      for(let j=enemies.length-1;j>=0;j--){
+        let e=enemies[j];
+        if(Math.hypot(ox-e.x,oy-e.y)<e.r+8){
+          enemies.splice(j,1); // tiêu diệt quái
+          orbs.splice(i,1); // mất orb
+          break;
+        }
+      }
+    }
+  }
+
+  function loop(now){
+    if(!running)return;
+    const dt=Math.min(40,now-lastTime);lastTime=now;elapsed+=dt;
+
+    if(elapsed-lastSpawnAt>=SPAWN_EVERY){spawnEnemy();lastSpawnAt=elapsed;}
+    while(elapsed-lastAwardAt>=AWARD_EVERY){score+=50;lastAwardAt+=AWARD_EVERY;}
+
+    if(elapsed-lastSkillAt>=SKILL_CD){skillReady=true;}
+    skillEl.textContent=skillReady?"Sẵn sàng":"Đang hồi";
+
+    ctx.clearRect(0,0,W,H);
+    const grd=ctx.createRadialGradient(player.x,player.y,20,player.x,player.y,Math.max(W,H));
+    grd.addColorStop(0,'rgba(116,255,214,0.08)');grd.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=grd;ctx.fillRect(0,0,W,H);
+
+    const speedBonus=1+elapsed*SPEED_GROW;
+    for(let i=0;i<enemies.length;i++){
+      const e=enemies[i];const dx=player.x-e.x,dy=player.y-e.y;
+      const dist=Math.hypot(dx,dy)||1;
+      const spd=BASE_SPEED*speedBonus*(1.2+i*0.02);
+      e.x+=dx/dist*spd*(dt/16.6); e.y+=dy/dist*spd*(dt/16.6);
+      drawEnemy(e);
+      if(dist<=player.r+e.r){gameOver();return;}
+    }
+
+    drawOrbs(dt);
+    drawPlayer();
+    scoreEl.textContent=`Điểm: ${score}`;
+    timeEl.textContent=`Sống: ${(elapsed/1000).toFixed(1)}s`;
+    if(!hasPointer){ctx.fillStyle='rgba(0,0,0,.65)';ctx.fillRect(0,0,360,50);
+      ctx.fillStyle='#fff';ctx.font='14px ui-sans-serif';ctx.fillText('👉 Di chuyển để bắt đầu điều khiển',10,25);}
+    requestAnimationFrame(loop);
+  }
+
+  startBtn.onclick=start;
+  overlay.onclick=e=>{if(e.target===overlay)start();}
+  addEventListener('keydown',e=>{if(e.code==='KeyE')activateSkill();});
+})();
+</script>
+</body>
+</html>
